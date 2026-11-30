@@ -1,6 +1,7 @@
 import argparse
 import logging
 import sys
+import readline
 
 from dotenv import load_dotenv
 
@@ -72,6 +73,7 @@ def run_chat(agent: Agent) -> None:
 
 def main() -> None:
     load_dotenv()
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 
     logging.basicConfig(
         level=logging.WARNING,

@@ -1,0 +1,6 @@
+services:
+  budgetmlagent:
+    image: budgetmlagent
+    build:
+      context: .
+      dockerfile: ./Dockerfile

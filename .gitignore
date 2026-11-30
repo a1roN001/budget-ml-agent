@@ -33,3 +33,4 @@ htmlcov/
 
 # Docker local data
 docker-data/
+compose.debug.yaml
