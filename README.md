@@ -51,7 +51,7 @@ The model is accessed through an external API. The local process is responsible 
 Default model:
 
 ```text
-deepseek-flash
+deepseek-flash-v4.1-1017
 ```
 
 The model is selected for cost efficiency and fast responses. The exact API endpoint and authentication method depend on the provider console configuration.
@@ -128,22 +128,26 @@ python -m agent.main --chat
 
 ## Docker
 
-After the local MVP is stable, the project will be containerized.
-
-Planned commands:
-
+### Build (Local)
 ```bash
 docker build -t budget-ml-agent .
-docker run --env-file .env budget-ml-agent --prompt "Hello"
 ```
 
-or:
+### Run
+Make sure you have a `.env` file configured locally, then run:
+```bash
+docker run --rm --env-file .env budget-ml-agent --prompt "Hello"
+```
+
+### Cross-Build for ARM VPS Deployment
+If deploying to an ARM64-based VPS (e.g., AWS Graviton, Hetzner CAX, Oracle Ampere) from an x86_64/amd64 machine, build a multi-arch or ARM64 image using Docker Buildx:
 
 ```bash
-docker compose up
+docker buildx create --use
+docker buildx build --platform linux/arm64 -t budget-ml-agent:arm64 --load .
 ```
+*(Note: Ensure all Python dependencies in `requirements.txt` have pre-built `aarch64` wheels or necessary build tools installed, as compiling C-extensions via QEMU emulation can be slow).*
 
-The Docker setup must support both local development and later deployment to a VPS. If deploying to ARM-based cloud instances, architecture compatibility must be checked.
 
 ## Cost tracking
 
