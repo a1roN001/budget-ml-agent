@@ -1,7 +1,6 @@
 import argparse
 import logging
 import sys
-import readline
 
 from dotenv import load_dotenv
 
@@ -9,17 +8,19 @@ from . import provider
 from .agent import Agent
 from .config import AGENT_NAME, MAX_MESSAGES
 from .provider import ProviderError
+from .tools import create_default_registry
 
 logger = logging.getLogger("agent.main")
 
 
 def build_agent() -> Agent:
+    registry = create_default_registry()
     return Agent(
         provider=provider,
         model=AGENT_NAME,
         max_history_messages=MAX_MESSAGES,
+        tool_registry=registry,  # передаем реестр внутрь агента
     )
-
 
 def run_prompt(agent: Agent, prompt: str) -> None:
     try:

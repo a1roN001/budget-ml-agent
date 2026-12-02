@@ -82,7 +82,9 @@ class Agent:
         provider: ChatProvider,
         model: str,
         max_history_messages: int,
+        tool_registry: list[dict],
         system_prompt: Optional[str] = None,
+        
     ):
         if max_history_messages < 0:
             raise ValueError("max_history_messages must be non-negative")
@@ -93,6 +95,7 @@ class Agent:
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         self.messages: list[dict] = []
         self.tracker = SessionTracker()
+        self.tool_registry = tool_registry
 
 
     def _trimmed_history(self) -> list[dict]:
@@ -115,6 +118,7 @@ class Agent:
             response_obj = self.provider.chat_completion( 
                 messages=self._payload_messages(),
                 model=self.model,
+                tools=self.tool_registry
             )
             
             end_time = time.time()
@@ -125,6 +129,8 @@ class Agent:
             c_tokens = getattr(response_obj.usage, 'completion_tokens', 0) or 0
             t_tokens = getattr(response_obj.usage, 'total_tokens', 0) or 0
             
+            tools_usage = getattr(response_obj.tool_calls) or None
+
             cost = calculate_cost(p_tokens, c_tokens)
             
             record = UsageRecord(

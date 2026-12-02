@@ -35,13 +35,14 @@ def _get_client() -> OpenAI:
     return _client
 
 
-def chat_completion(messages: list[dict], model: str) -> str:
+def chat_completion(messages: list[dict], model: str, tools: list[dict] | None = None) -> str:
     client = _get_client()
 
     try:
         response = client.chat.completions.create(
             model=model,
             messages=messages,
+            tools=tools
         )
     except APIConnectionError as exc:
         raise ProviderError("Failed to connect to provider") from exc
