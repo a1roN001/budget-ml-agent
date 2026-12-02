@@ -128,14 +128,39 @@ python -m agent.main --chat
 
 ## Docker
 
-### Build (Local)
+### Quick Start with Docker Compose (Recommended)
+Make sure you have a `.env` file configured locally (you can copy `.env.example` as a template):
 ```bash
-docker build -t budget-ml-agent .
+cp .env.example .env
 ```
 
-### Run
-Make sure you have a `.env` file configured locally, then run:
+**Interactive mode (for CLI chat):**
 ```bash
+docker compose run --rm agent
+```
+
+**Single prompt execution:**
+```bash
+docker compose run --rm agent --prompt "Hello"
+```
+
+**Background service mode:**
+```bash
+# Start the agent service
+docker compose up -d --build
+
+# Follow logs in real time
+docker compose logs -f agent
+
+# Stop and remove containers
+docker compose down
+```
+
+### Manual Docker Build & Run
+If you prefer building and running without Docker Compose:
+
+```bash
+docker build -t budget-ml-agent .
 docker run --rm --env-file .env budget-ml-agent --prompt "Hello"
 ```
 
@@ -147,7 +172,6 @@ docker buildx create --use
 docker buildx build --platform linux/arm64 -t budget-ml-agent:arm64 --load .
 ```
 *(Note: Ensure all Python dependencies in `requirements.txt` have pre-built `aarch64` wheels or necessary build tools installed, as compiling C-extensions via QEMU emulation can be slow).*
-
 
 ## Cost tracking
 
