@@ -1,6 +1,11 @@
 services:
-  budgetmlagent:
-    image: budgetmlagent
-    build:
-      context: .
-      dockerfile: ./Dockerfile
+  agent:
+    build: .
+    container_name: local-agent
+    stdin_open: true  # держит поток ввода открытым (флаг -i)
+    tty: true         # подключает виртуальный терминал (флаг -t)
+    env_file:
+      - .env
+    volumes:
+      - ./logs:/logs
+    restart: unless-stopped

@@ -11,7 +11,6 @@
 **/.toolstarget
 **/.vs
 **/.vscode
-**/logs
 **/*.*proj.user
 **/*.dbmdl
 **/*.jfm
