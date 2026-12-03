@@ -1,90 +1,40 @@
+import json
 import time
 from datetime import datetime, timezone
-from typing import Optional, Protocol
-from .usage import UsageRecord, SessionTracker, calculate_cost, log_usage
+from typing import Any, Optional, Protocol
 
-from .provider import chat_completion
-import os
-from typing import Optional
+from .tools import ToolRegistry
+from .usage import SessionTracker, UsageRecord, calculate_cost, log_usage
 
-from dotenv import load_dotenv
-from openai import APIConnectionError, APIStatusError, OpenAI
-
-
-class ProviderError(RuntimeError):
-    pass
-
-
-_client: Optional[OpenAI] = None
-
-
-def _get_client() -> OpenAI:
-    global _client
-
-    if _client is None:
-        load_dotenv()
-
-        api_key = os.getenv("AGENT_API")
-        base_url = os.getenv("BASE_URL")
-
-        if not api_key or not api_key.strip():
-            raise ProviderError("AGENT_API environment variable is not set")
-
-        if not base_url or not base_url.strip():
-            raise ProviderError("BASE_URL environment variable is not set")
-
-        _client = OpenAI(
-            api_key=api_key,
-            base_url=base_url,
-        )
-
-    return _client
 
 class ChatProvider(Protocol):
-    def chat_completion(self, messages: list[dict], model: str) -> str:
-        client = _get_client()
-
-        try:
-            response = client.chat.completions.create(
-                model=model,
-                messages=messages,
-            )
-        except APIConnectionError as exc:
-            raise ProviderError("Failed to connect to provider") from exc
-        except APIStatusError as exc:
-            raise ProviderError(
-                f"Provider returned HTTP error {exc.status_code}"
-            ) from exc
-
-        if not response.choices:
-            raise ProviderError("Provider returned no choices")
-
-        content = response.choices[0].message.content
-
-        if not content or not content.strip():
-            raise ProviderError("Provider returned empty response content")
-
-        return response
+    def chat_completion(
+        self,
+        messages: list[dict],
+        model: str,
+        tools: list[dict] | None = None,
+    ) -> Any:
+        ...
 
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a concise, helpful assistant. "
-    "Answer briefly and stay on topic."
-    "Don's answer with markdown, use regular text"
+    "Answer briefly and stay on topic. "
+    "Don't answer with markdown, use regular text."
 )
 
 
 class Agent:
-    """Minimal in-memory conversational agent."""
+    """In-memory conversational agent with tool-calling support."""
 
     def __init__(
         self,
         provider: ChatProvider,
         model: str,
         max_history_messages: int,
-        tool_registry: list[dict],
+        tool_registry: Optional[ToolRegistry] = None,
         system_prompt: Optional[str] = None,
-        
+        max_tool_iterations: int = 5,
     ):
         if max_history_messages < 0:
             raise ValueError("max_history_messages must be non-negative")
@@ -96,64 +46,96 @@ class Agent:
         self.messages: list[dict] = []
         self.tracker = SessionTracker()
         self.tool_registry = tool_registry
-
+        self.max_tool_iterations = max_tool_iterations
 
     def _trimmed_history(self) -> list[dict]:
         if self.max_history_messages == 0:
             return []
-        return self.messages[-self.max_history_messages:]
+        # Важно: не обрезаем историю посередине пары assistant(tool_calls) -> tool
+        trimmed = self.messages[-self.max_history_messages:]
+        while trimmed and trimmed[0].get("role") == "tool":
+            trimmed = trimmed[1:]
+        return trimmed
 
     def _payload_messages(self) -> list[dict]:
         return [
             {"role": "system", "content": self.system_prompt}
         ] + self._trimmed_history()
 
-    def send(self, user_text: str) -> str:
-        start_time = time.time()
+    def _record_usage(self, response_obj: Any, latency_ms: float) -> None:
+        usage = getattr(response_obj, "usage", None)
+        p_tokens = getattr(usage, "prompt_tokens", 0) or 0
+        c_tokens = getattr(usage, "completion_tokens", 0) or 0
+        t_tokens = getattr(usage, "total_tokens", 0) or 0
 
-        user_message = {"role": "user", "content": user_text}
-        self.messages.append(user_message)
+        cost = calculate_cost(p_tokens, c_tokens)
+
+        record = UsageRecord(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            model=self.model,
+            prompt_tokens=p_tokens,
+            completion_tokens=c_tokens,
+            total_tokens=t_tokens,
+            estimated_cost_usd=cost,
+            latency_ms=round(latency_ms, 2),
+        )
+        log_usage(record)
+        self.tracker.add_record(record)
+
+    def send(self, user_text: str) -> str:
+        # Запоминаем состояние истории до начала хода для чистого отката при ошибке
+        initial_history_len = len(self.messages)
+        self.messages.append({"role": "user", "content": user_text})
+
+        tools_schema = self.tool_registry.list_tools() if self.tool_registry else None
 
         try:
-            response_obj = self.provider.chat_completion( 
-                messages=self._payload_messages(),
-                model=self.model,
-                tools=self.tool_registry
-            )
-            
-            end_time = time.time()
-            latency_ms = (end_time - start_time) * 1000
-            
-            # Extract usage safely
-            p_tokens = getattr(response_obj.usage, 'prompt_tokens', 0) or 0
-            c_tokens = getattr(response_obj.usage, 'completion_tokens', 0) or 0
-            t_tokens = getattr(response_obj.usage, 'total_tokens', 0) or 0
-            
-            tools_usage = getattr(response_obj.tool_calls) or None
+            for _ in range(self.max_tool_iterations):
+                start_time = time.time()
+                response_obj = self.provider.chat_completion(
+                    messages=self._payload_messages(),
+                    model=self.model,
+                    tools=tools_schema,
+                )
+                latency_ms = (time.time() - start_time) * 1000
+                self._record_usage(response_obj, latency_ms)
 
-            cost = calculate_cost(p_tokens, c_tokens)
-            
-            record = UsageRecord(
-                timestamp=datetime.now(timezone.utc).isoformat(),
-                model=self.model,
-                prompt_tokens=p_tokens,
-                completion_tokens=c_tokens,
-                total_tokens=t_tokens,
-                estimated_cost_usd=cost,
-                latency_ms=round(latency_ms, 2)
-            )
-            
-            # 1. Persist to disk
-            log_usage(record)
-            
-            # 2. Accumulate in memory
-            self.tracker.add_record(record)
-            
-            # ... append assistant message ...
-            return response_obj.choices[0].message.content
-        
+                message = response_obj.choices[0].message
+                tool_calls = getattr(message, "tool_calls", None)
+
+                # Сохраняем ответ ассистента в историю в виде dict
+                assistant_msg_dict = message.model_dump(exclude_none=True)
+                self.messages.append(assistant_msg_dict)
+
+                # Если вызовов инструментов нет — возвращаем финальный ответ
+                if not tool_calls:
+                    return message.content or ""
+
+                # Если есть вызовы инструментов, но реестр не подключен
+                if not self.tool_registry:
+                    raise RuntimeError("Model requested tool call, but no ToolRegistry is configured.")
+
+                # Выполняем каждый запрошенный инструмент
+                for tool_call in tool_calls:
+                    tool_name = tool_call.function.name
+                    try:
+                        tool_args = json.loads(tool_call.function.arguments)
+                    except json.JSONDecodeError:
+                        tool_args = {}
+
+                    result = self.tool_registry.execute(tool_name, tool_args)
+
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": result.to_json(),
+                    })
+
+            raise RuntimeError(f"Agent exceeded max tool iterations ({self.max_tool_iterations}).")
+
         except Exception:
-            self.messages.pop()
+            # Откатываем все сообщения этого хода, чтобы не сломать историю
+            del self.messages[initial_history_len:]
             raise
 
     def reset(self) -> None:
