@@ -1,5 +1,5 @@
 import os
-from typing import Optional
+from typing import Any, Optional
 
 from dotenv import load_dotenv
 from openai import APIConnectionError, APIStatusError, OpenAI
@@ -35,13 +35,21 @@ def _get_client() -> OpenAI:
     return _client
 
 
-def chat_completion(messages: list[dict], model: str) -> str:
+def chat_completion(
+    messages: list[dict],
+    model: str,
+    tools: list[dict] | None = None,
+) -> Any:
     client = _get_client()
+
+    # Не передаем пустой список [], иначе некоторые API ругаются
+    tools_payload = tools if tools else None
 
     try:
         response = client.chat.completions.create(
             model=model,
             messages=messages,
+            tools=tools_payload,
         )
     except APIConnectionError as exc:
         raise ProviderError("Failed to connect to provider") from exc
@@ -53,9 +61,12 @@ def chat_completion(messages: list[dict], model: str) -> str:
     if not response.choices:
         raise ProviderError("Provider returned no choices")
 
-    content = response.choices[0].message.content
+    message = response.choices[0].message
+    has_content = bool(message.content and message.content.strip())
+    has_tools = bool(getattr(message, "tool_calls", None))
 
-    if not content or not content.strip():
-        raise ProviderError("Provider returned empty response content")
+    # Ошибка только если модель не вернула НИ текста, НИ вызова инструментов
+    if not has_content and not has_tools:
+        raise ProviderError("Provider returned empty response content and no tool calls")
 
     return response
