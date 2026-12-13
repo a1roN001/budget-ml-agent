@@ -55,7 +55,7 @@ def chat_completion(
         raise ProviderError("Failed to connect to provider") from exc
     except APIStatusError as exc:
         raise ProviderError(
-            f"Provider returned HTTP error {exc.status_code}"
+            f"Provider returned HTTP error {exc.status_code}: {exc.message}"
         ) from exc
 
     if not response.choices:

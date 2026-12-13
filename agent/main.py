@@ -67,7 +67,7 @@ def run_chat(agent: Agent) -> None:
 
         try:
             reply = agent.send(user_text)
-            print(f"Agent: {reply}\n")
+            print(f"БабаБоуи: {reply}\n")
         except ProviderError as exc:
             print(f"Error: {exc}\n", file=sys.stderr)
 

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional, Type
 from pydantic import BaseModel, ValidationError
+
+_audit_logger = logging.getLogger("tools.audit")
 
 
 @dataclass
@@ -64,43 +68,61 @@ class ToolRegistry:
         """Возвращает описания всех зарегистрированных тулов для LLM."""
         return [tool.to_llm_schema() for tool in self._tools.values()]
 
+    def _record_audit(
+        self,
+        tool_name: str,
+        result: Optional[Dict[str, Any]],
+        status: str,
+    ) -> None:
+        audit_meta = (result or {}).get("audit") or {}
+        payload = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "tool": tool_name,
+            "status": status,
+            **audit_meta,  
+        }
+        _audit_logger.info(json.dumps(payload, ensure_ascii=False))
+
     def execute(self, name: str, arguments: Dict[str, Any]) -> ToolResult:
         """Валидирует аргументы и безопасно запускает инструмент."""
         tool = self.get(name)
         if not tool:
+            self._record_audit(name, None, "not_found")
             return ToolResult(
                 success=False,
                 tool_name=name,
                 error=f"Tool '{name}' not found in registry.",
             )
 
-        # 1. Валидация входных аргументов по Pydantic-схеме
         try:
             validated_args = tool.input_schema(**arguments)
         except ValidationError as exc:
+            self._record_audit(name, None, "validation_error")
             return ToolResult(
                 success=False,
                 tool_name=name,
                 error=f"Invalid arguments: {exc.errors()}",
             )
         except TypeError as exc:
+            self._record_audit(name, None, "type_error")
             return ToolResult(
                 success=False,
                 tool_name=name,
                 error=f"Argument type error: {str(exc)}",
             )
 
-        # 2. Контролируемое выполнение без падения всего агента
+        raw_result: Optional[Dict[str, Any]] = None
         try:
             raw_result = tool.func(**validated_args.model_dump())
-            # Проверка, что результат действительно сериализуется в JSON
             json.dumps(raw_result, ensure_ascii=False)
+            self._record_audit(name, raw_result, "success")
             return ToolResult(
                 success=True,
                 tool_name=name,
                 data=raw_result,
             )
         except Exception as exc:
+            self._record_audit(name, raw_result, "error")
             return ToolResult(
                 success=False,
                 tool_name=name,
