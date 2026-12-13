@@ -5,7 +5,7 @@ from typing import Any, Optional, Protocol
 
 from .tools import ToolRegistry
 from .usage import SessionTracker, UsageRecord, calculate_cost, log_usage
-
+from .config import MAX_TOOL_ITERATIONS
 
 class ChatProvider(Protocol):
     def chat_completion(
@@ -18,10 +18,15 @@ class ChatProvider(Protocol):
 
 
 DEFAULT_SYSTEM_PROMPT = (
-    "You are a concise, helpful assistant. "
-    "Answer briefly and stay on topic. "
-    "Don't answer with markdown, use regular text."
+    "You are a pragmatic software engineering assistant operating inside a sandboxed workspace. "
+    "When asked to build or modify code: "
+    "1) Inspect existing files with list_files and read_file first. "
+    "2) Create files with write_file or make targeted edits with edit_file. "
+    "3) Verify your code works by running it or running tests via run_command. "
+    "Never guess file contents or execution results—always use your tools."
+    "When reading documents, always check has_more_pages. If true, make another call to read_docx with start_block set to next_start_block until you have gathered enough information."
 )
+
 
 
 class Agent:
@@ -34,7 +39,7 @@ class Agent:
         max_history_messages: int,
         tool_registry: Optional[ToolRegistry] = None,
         system_prompt: Optional[str] = None,
-        max_tool_iterations: int = 5,
+        max_tool_iterations: int = MAX_TOOL_ITERATIONS,
     ):
         if max_history_messages < 0:
             raise ValueError("max_history_messages must be non-negative")
@@ -47,14 +52,15 @@ class Agent:
         self.tracker = SessionTracker()
         self.tool_registry = tool_registry
         self.max_tool_iterations = max_tool_iterations
+        self._current_turn_user_msg = 0
 
     def _trimmed_history(self) -> list[dict]:
         if self.max_history_messages == 0:
             return []
-        # Важно: не обрезаем историю посередине пары assistant(tool_calls) -> tool
         trimmed = self.messages[-self.max_history_messages:]
-        while trimmed and trimmed[0].get("role") == "tool":
-            trimmed = trimmed[1:]
+        for i, msg in enumerate(trimmed):
+            if msg.get("role") == "user":
+                return trimmed[i:]
         return trimmed
 
     def _payload_messages(self) -> list[dict]:
@@ -83,14 +89,14 @@ class Agent:
         self.tracker.add_record(record)
 
     def send(self, user_text: str) -> str:
-        # Запоминаем состояние истории до начала хода для чистого отката при ошибке
         initial_history_len = len(self.messages)
         self.messages.append({"role": "user", "content": user_text})
 
         tools_schema = self.tool_registry.list_tools() if self.tool_registry else None
 
         try:
-            for _ in range(self.max_tool_iterations):
+            for step in range(self.max_tool_iterations):
+                self._current_turn_user_msg += 1
                 start_time = time.time()
                 response_obj = self.provider.chat_completion(
                     messages=self._payload_messages(),
@@ -103,19 +109,15 @@ class Agent:
                 message = response_obj.choices[0].message
                 tool_calls = getattr(message, "tool_calls", None)
 
-                # Сохраняем ответ ассистента в историю в виде dict
                 assistant_msg_dict = message.model_dump(exclude_none=True)
                 self.messages.append(assistant_msg_dict)
 
-                # Если вызовов инструментов нет — возвращаем финальный ответ
                 if not tool_calls:
                     return message.content or ""
 
-                # Если есть вызовы инструментов, но реестр не подключен
                 if not self.tool_registry:
                     raise RuntimeError("Model requested tool call, but no ToolRegistry is configured.")
 
-                # Выполняем каждый запрошенный инструмент
                 for tool_call in tool_calls:
                     tool_name = tool_call.function.name
                     try:
@@ -134,7 +136,6 @@ class Agent:
             raise RuntimeError(f"Agent exceeded max tool iterations ({self.max_tool_iterations}).")
 
         except Exception:
-            # Откатываем все сообщения этого хода, чтобы не сломать историю
             del self.messages[initial_history_len:]
             raise
 
