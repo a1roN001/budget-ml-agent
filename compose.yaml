@@ -7,5 +7,6 @@ services:
     env_file:
       - .env
     volumes:
-      - ./logs:/logs
-    restart: unless-stopped
+      - ./logs:/app/logs
+      - ./workspace:/app/workspace
+    restart: "no"

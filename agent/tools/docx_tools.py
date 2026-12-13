@@ -1,33 +1,23 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import docx
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.tools.base import Tool
+from agent.tools.sandbox import (
+    WORKSPACE_ROOT,
+    SandboxViolation,
+    resolve_workspace_path,
+)
 
-# Берем путь из переменной окружения или используем ./workspace по умолчанию
-DEFAULT_WORKSPACE = Path(os.getenv("AGENT_WORKSPACE", "workspace")).resolve()
 
-
-def _resolve_safe_docx_path(
-    relative_path: str,
-    workspace_dir: Path = DEFAULT_WORKSPACE,
-) -> Path:
-    """Проверяет безопасность пути и гарантирует, что он ведет к .docx внутри workspace."""
-    workspace_dir.mkdir(parents=True, exist_ok=True)
-
-    # Убираем ведущие слэши, чтобы "/test.docx" воспринимался как "workspace/test.docx", а не корень диска
-    clean_rel = relative_path.lstrip("/\\")
-    target = (workspace_dir / clean_rel).resolve()
-
-    if workspace_dir not in target.parents:
-        raise ValueError(f"Access denied: '{relative_path}' is outside the workspace.")
+def _resolve_safe_docx_path(relative_path: str) -> Path:
+    target = resolve_workspace_path(relative_path)
 
     if target.suffix.lower() != ".docx":
-        raise ValueError("File must have a .docx extension.")
+        raise SandboxViolation(f"Access denied: '{relative_path}' must have a .docx extension.")
 
     return target
 
@@ -36,12 +26,18 @@ def _resolve_safe_docx_path(
 
 class ReadDocxInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    path: str = Field(..., description="Relative path to the .docx file inside workspace (e.g. 'report.docx').")
+    path: str = Field(
+        ...,
+        description="Relative path to the .docx file inside workspace (e.g. 'report.docx').",
+    )
 
 
 class CreateDocxInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    path: str = Field(..., description="Relative path for the new .docx file (e.g. 'notes/summary.docx').")
+    path: str = Field(
+        ...,
+        description="Relative path for the new .docx file (e.g. 'notes/summary.docx').",
+    )
     title: Optional[str] = Field(default=None, description="Optional document heading.")
     paragraphs: List[str] = Field(
         default_factory=list,
@@ -62,7 +58,6 @@ class AppendDocxInput(BaseModel):
 # --- Реализация функций ---
 
 def read_docx(path: str) -> Dict[str, Any]:
-    """Читает непустые абзацы и таблицы из .docx файла."""
     target = _resolve_safe_docx_path(path)
 
     if not target.exists():
@@ -79,12 +74,18 @@ def read_docx(path: str) -> Dict[str, Any]:
             table_data.append([cell.text.strip() for cell in row.cells])
         tables.append(table_data)
 
+    rel_path = str(target.relative_to(WORKSPACE_ROOT))
     return {
-        "path": str(target.relative_to(DEFAULT_WORKSPACE)),
+        "path": rel_path,
         "paragraphs": paragraphs,
         "tables": tables,
         "paragraph_count": len(paragraphs),
         "table_count": len(tables),
+        "audit": {
+            "path": rel_path,
+            "paragraph_count": len(paragraphs),
+            "table_count": len(tables),
+        },
     }
 
 
@@ -93,9 +94,7 @@ def create_docx(
     title: Optional[str] = None,
     paragraphs: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Создает новый .docx документ с заголовком и списком абзацев."""
     target = _resolve_safe_docx_path(path)
-    # Создаем промежуточные подпапки, если агент указал путь вроде "folder/doc.docx"
     target.parent.mkdir(parents=True, exist_ok=True)
 
     doc = docx.Document()
@@ -110,11 +109,13 @@ def create_docx(
             written += 1
 
     doc.save(str(target))
+    rel_path = str(target.relative_to(WORKSPACE_ROOT))
 
     return {
         "status": "created",
-        "path": str(target.relative_to(DEFAULT_WORKSPACE)),
+        "path": rel_path,
         "paragraphs_written": written,
+        "audit": {"path": rel_path, "paragraphs_written": written},
     }
 
 
@@ -141,15 +142,16 @@ def append_to_docx(
             appended += 1
 
     doc.save(str(target))
+    rel_path = str(target.relative_to(WORKSPACE_ROOT))
 
     return {
         "status": "appended",
-        "path": str(target.relative_to(DEFAULT_WORKSPACE)),
+        "path": rel_path,
         "paragraphs_appended": appended,
+        "audit": {"path": rel_path, "paragraphs_appended": appended},
     }
 
 
-# --- Регистрация объектов Tool ---
 
 read_docx_tool = Tool(
     name="read_docx",
